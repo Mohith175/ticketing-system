@@ -37,7 +37,6 @@ public class AuthController {
                         request.getPassword()
                 )
         );
-
         String token = authService.login(request);
         return ResponseEntity.ok(token);
     }

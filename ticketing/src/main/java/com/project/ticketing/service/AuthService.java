@@ -28,7 +28,6 @@ public class AuthService {
         user.setFullName(request.getFullName());
         user.setEmail(request.getEmail());
         user.setPassword(passwordEncoder.encode(request.getPassword()));
-        user.setRole(Role.USER);
         usersRepo.save(user);
 
         return jwtService.generateToken(user);

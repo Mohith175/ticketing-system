@@ -1,8 +1,5 @@
 package com.project.ticketing.entity;
 
-import com.fasterxml.jackson.annotation.JsonBackReference;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonManagedReference;
 import com.project.ticketing.enums.TicketPriority;
 import com.project.ticketing.enums.TicketStatus;
 import jakarta.persistence.*;
@@ -45,6 +42,10 @@ public class Ticket {
     @JoinColumn(name = "assignee_id")
     private User assignee;
 
+    @ManyToOne
+    @JoinColumn(name = "team_id")
+    private Team team;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
 
@@ -57,6 +58,4 @@ public class Ticket {
 
     @OneToOne(mappedBy = "ticket", cascade = CascadeType.ALL, orphanRemoval = true)
     private Rating rating;
-
-
 }

@@ -1,11 +1,16 @@
 package com.project.ticketing.service;
 
 import com.project.ticketing.dto.UserDTO;
+import com.project.ticketing.entity.TeamMember;
 import com.project.ticketing.entity.User;
 import com.project.ticketing.enums.Role;
+import com.project.ticketing.repository.TeamMemberRepo;
 import com.project.ticketing.repository.UsersRepo;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -19,9 +24,10 @@ public class UserService {
 
     private final UsersRepo usersRepo;
     private final MapperService mapperService;
+    private final TeamMemberRepo teamMemberRepo;
 
-    public Optional<User> getUserById(Long id) {
-        return usersRepo.findById(id);
+    public Optional<User> getUserById(Long userId) {
+        return usersRepo.findById(userId);
     }
 
 
@@ -30,36 +36,36 @@ public class UserService {
                 .map(mapperService::convertToUserDTO);
     }
 
-    public User save(User user){
-        return usersRepo.save(user);
+    public void save(User user){
+        usersRepo.save(user);
     }
 
-
-    public Object changeRole(Long id, String role) {
-        if(role == null) return ResponseEntity.ok("No role sent");
-
-        User user = getUserById(id)
-                .orElseThrow(() -> new NoSuchElementException("User not found"));
+    public UserDTO changeRole(Long teamId, Long userId, String role) {
+        if (role == null) {
+            throw new NoSuchElementException("No role sent");
+        }
+        boolean exists = checkIfUserInTeam(teamId, userId);
+        if (!exists) {
+            throw new NoSuchElementException("User not part of this team");
+        }
         Role newRole = Role.valueOf(role.toUpperCase());
-        user.setRole(newRole);
-        return save(user);
+        TeamMember member = teamMemberRepo.findByUserIdAndTeamId(userId, teamId);
+        if (member == null) {
+            throw new NoSuchElementException("TeamMember record not found");
+        }
+        member.setRole(newRole);
+        return mapperService.convertToUserDTO(teamMemberRepo.save(member).getUser());
     }
 
-    public List<UserDTO> getAllUsersByRole(Role role) {
-        List<UserDTO> list = new ArrayList<>();
-        List<User> users = usersRepo.findAllByRole(role);
-        for(User user : users){
-            list.add(mapperService.convertToUserDTO(user));
-        }
-        return list;
+    public boolean checkIfUserInTeam(Long teamId, Long userId){
+        return teamMemberRepo.existsByTeamIdAndUserId(teamId, userId);
     }
 
-    public List<UserDTO> getAllAdminsExcept(Long id) {
-        List<UserDTO> list = new ArrayList<>();
-        List<User> users = usersRepo.findAllByRoleAndIdNot(Role.ADMIN, id);
-        for(User user : users){
-            list.add(mapperService.convertToUserDTO(user));
-        }
-        return list;
+    public List<UserDTO> getUsersByRole(Long teamId, Role role) {
+        return teamMemberRepo.findByTeamIdAndRole(teamId, role).stream()
+                .map(TeamMember::getUser)
+                .map(mapperService::convertToUserDTO)
+                .toList();
+
     }
 }

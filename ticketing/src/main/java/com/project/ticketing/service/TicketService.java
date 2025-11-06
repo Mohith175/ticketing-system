@@ -1,6 +1,4 @@
 package com.project.ticketing.service;
-
-import com.project.ticketing.dto.CommentRequestDTO;
 import com.project.ticketing.dto.TicketDTO;
 import com.project.ticketing.entity.Rating;
 import com.project.ticketing.entity.Ticket;
@@ -29,14 +27,13 @@ public class TicketService {
     private final UserService userService;
     private final MapperService mapperService;
     private final RatingRepo ratingRepo;
+    private final TeamService teamService;
+    private final TeamMemberService teamMemberService;
 
-    public TicketDTO createTicket(TicketDTO ticketDTO, User user) {
-        Ticket ticket = new Ticket();
-        ticket.setSubject(ticketDTO.getSubject());
-        ticket.setDescription(ticketDTO.getDescription());
+    public TicketDTO createTicket(Ticket ticket, User user, Long teamId) {
         ticket.setOwner(user);
-        ticket.setPriority(ticketDTO.getPriority());
         ticket.setStatus(TicketStatus.OPEN);
+        ticket.setTeam(teamService.getTeam(teamId));
         return mapperService.convertToTicketDTO(ticketRepo.save(ticket));
     }
 
@@ -44,13 +41,22 @@ public class TicketService {
         return ticketRepo.findById(id);
     }
 
+    public Long getTeamId(Long ticketId){
+        return ticketRepo.findTeamIdByTicketId(ticketId);
+    }
+
+    public Role getUserRole(Long teamId, Long userId){
+        return teamMemberService.getUserRole(teamId, userId);
+    }
 
     public Ticket save(Ticket ticket) {
         return ticketRepo.save(ticket);
     }
 
     public void addComment(String message, Long ticketId, User author) {
-        Ticket ticket = getTicketIfAccessible(ticketId, author.getId(), author.getRole().name())
+        Long teamId = getTeamId(ticketId);
+        Role role = getUserRole(teamId, author.getId());
+        Ticket ticket = getTicketIfAccessible(ticketId, author.getId(), role.name())
                 .orElseThrow(() -> new NoSuchElementException("Ticket not found"));
         TicketComment comment = new TicketComment();
         comment.setBody(message);
@@ -63,25 +69,30 @@ public class TicketService {
         return getTicketById(ticketId)
                 .filter(ticket ->
                         "ADMIN".equalsIgnoreCase(role)
-                                || (ticket.getOwner() != null && ticket.getOwner().getId().equals(userId))
+                                || ticket.getOwner().getId().equals(userId)
                                 || (ticket.getAssignee() != null && ticket.getAssignee().getId().equals(userId))
                 );
     }
 
-    public Optional<TicketDTO> getTicketIfAccessibleAsDTO(Long ticketId, Long userId, String role) {
-        return getTicketIfAccessible(ticketId, userId, role)
+    public Optional<TicketDTO> getTicketIfAccessibleAsDTO(Long ticketId, Long userId) {
+        Long teamId = ticketRepo.findTeamIdByTicketId(ticketId);
+        if(teamId == null) return Optional.empty();
+        Role role = getUserRole(teamId, userId);
+        return getTicketIfAccessible(ticketId, userId, role.name())
                 .map(mapperService::convertToTicketDTO);
     }
 
 
-    public TicketDTO setAssignee(Long agentId, Long ticketId) {
+    public TicketDTO setAssignee(Long teamId, Long agentId, Long ticketId) {
         Ticket ticket = getTicketById(ticketId)
                 .orElseThrow(() -> new NoSuchElementException("Ticket not found"));;
 
         User assignee = userService.getUserById(agentId)
-                .orElseThrow(() -> new NoSuchElementException("User not found"));
+                .orElseThrow(() -> new NoSuchElementException("Agent not found"));
 
-        if(assignee.getRole().name().equalsIgnoreCase("USER")) throw new RuntimeException("Cannot assign ticket to user");
+        Role role = getUserRole(teamId, agentId);
+
+        if(role.name().equalsIgnoreCase("USER")) throw new RuntimeException("Cannot assign ticket to user");
         ticket.setAssignee(assignee);
         return mapperService.convertToTicketDTO(save(ticket));
     }
@@ -95,27 +106,27 @@ public class TicketService {
         return mapperService.convertToTicketDTO(ticket);
     }
 
-    public List<TicketDTO> getTicketsAssignedToAgent(Long agentId) {
+    public List<TicketDTO> getTicketsAssignedToAgent(Long teamId, Long agentId) {
         List<TicketDTO> list = new ArrayList<>();
-        List<Ticket> tickets = ticketRepo.findAllByAssignee_Id(agentId);
+        List<Ticket> tickets = ticketRepo.findAllByAssigneeIdAndTeamId(agentId, teamId);
         for(Ticket ticket : tickets){
             list.add(mapperService.convertToTicketDTO(ticket));
         }
         return list;
     }
 
-    public List<TicketDTO> getTicketsCreatedByUser(Long userId) {
+    public List<TicketDTO> getTicketsCreatedByUser(Long userId, Long teamId) {
         List<TicketDTO> list = new ArrayList<>();
-        List<Ticket> tickets = ticketRepo.findAllByOwner_Id(userId);
+        List<Ticket> tickets = ticketRepo.findAllByOwnerIdAndTeamId(userId, teamId);
         for(Ticket ticket : tickets){
             list.add(mapperService.convertToTicketDTO(ticket));
         }
         return list;
     }
 
-    public List<TicketDTO> getAllTickets() {
+    public List<TicketDTO> getAllTickets(Long teamId) {
         List<TicketDTO> list = new ArrayList<>();
-        List<Ticket> tickets = ticketRepo.findAll();
+        List<Ticket> tickets = ticketRepo.findAllByTeamId(teamId);
         for(Ticket ticket : tickets){
             list.add(mapperService.convertToTicketDTO(ticket));
         }
@@ -124,15 +135,22 @@ public class TicketService {
 
 
     public TicketDTO addOrUpdateRating(Long ticketId, User user, Integer stars, String feedback) {
-        Ticket ticket = getTicketIfAccessible(ticketId, user.getId(), user.getRole().name())
+        Ticket ticket = getTicketIfAccessible(ticketId, user.getId(), Role.USER.name())
                 .orElseThrow(() -> new RuntimeException("Ticket not found or permission denied"));
         Rating rating = ratingRepo.findByTicketId(ticketId).orElse(new Rating());
-        rating.setTicket(ticket);
-        rating.setRater(user);
         rating.setStars(stars);
         rating.setFeedback(feedback);
-        ticket.setRating(rating);
-        ticketRepo.save(ticket);
+        if(rating.getId() == null) {
+            rating.setTicket(ticket);
+            rating.setRater(user);
+        }
+        ratingRepo.save(rating);
         return mapperService.convertToTicketDTO(ticket);
+    }
+
+    public List<TicketDTO> getUnassignedTickets(Long teamId) {
+        return ticketRepo.findAllByTeamIdAndAssigneeIsNull(teamId).stream()
+                .map(mapperService :: convertToTicketDTO)
+                .toList();
     }
 }

@@ -20,10 +20,10 @@ public class JwtService {
 
     @Value("${jwt.secret}")
     private String secretKey;
+
     public String generateToken(User user) {
         Map<String, Object> claims = new HashMap<>();
-        claims.put("role", user.getRole());
-        claims.put("id", user.getId());
+            claims.put("id", user.getId());
         return Jwts.builder()
                 .claims(claims)
                 .subject(user.getEmail())
@@ -40,10 +40,6 @@ public class JwtService {
 
     public String extractEmail(String token){
         return extractClaim(token, Claims::getSubject);
-    }
-
-    public String extractRole(String token) {
-        return extractClaim(token, claims -> claims.get("role", String.class));
     }
 
     public <T> T extractClaim(String token, Function<Claims, T> claimResolver){

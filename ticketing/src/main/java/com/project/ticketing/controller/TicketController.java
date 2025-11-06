@@ -6,7 +6,9 @@ import com.project.ticketing.dto.TicketDTO;
 import com.project.ticketing.entity.Ticket;
 import com.project.ticketing.entity.UserPrincipal;
 import com.project.ticketing.service.MapperService;
+import com.project.ticketing.service.TeamMemberService;
 import com.project.ticketing.service.TicketService;
+import jakarta.activation.CommandMap;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -20,27 +22,29 @@ import java.util.Optional;
 
 @RestController
 @RequiredArgsConstructor
-@RequestMapping("/ticket")
+@RequestMapping("/team/{teamId}/ticket")
+@PreAuthorize("@teamSecurity.isMember(#teamId, authentication.principal.user.id)")
 public class TicketController {
 
     private final TicketService ticketService;
     private final MapperService mapperService;
+    private final TeamMemberService teamMemberService;
 
     @PostMapping("/create")
-    public ResponseEntity<?> createTicket(@RequestBody TicketDTO ticket,
+    public ResponseEntity<?> createTicket(@RequestBody Ticket ticket,
+                                          @PathVariable Long teamId,
                                           @AuthenticationPrincipal UserPrincipal user
     ){
-        System.out.println(ticketService);
-
-        return ResponseEntity.ok(ticketService.createTicket(ticket, user.getUser()));
+        return ResponseEntity.ok(ticketService.createTicket(ticket, user.getUser(), teamId));
     }
 
 
     @GetMapping("/{ticketId}")
     public ResponseEntity<?> ticketData(@PathVariable Long ticketId,
+                                        @PathVariable Long teamId,
                                          @AuthenticationPrincipal UserPrincipal user
     ){
-        Optional<TicketDTO> ticket = ticketService.getTicketIfAccessibleAsDTO(ticketId, user.getId(), user.getRole());
+        Optional<TicketDTO> ticket = ticketService.getTicketIfAccessibleAsDTO(ticketId, user.getId());
         if (ticket.isEmpty()) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body("You are not allowed to view this ticket or it does not exist"); // merging errors 403 and 404 for security reasons
@@ -48,36 +52,42 @@ public class TicketController {
         return ResponseEntity.ok(ticket.get());
     }
 
+    @PreAuthorize("@teamSecurity.isAgent(#teamId, authentication.principal.user.id)")
     @GetMapping("/assigned")
-    public ResponseEntity<List<TicketDTO>> getAssignedTickets(@AuthenticationPrincipal UserPrincipal user) {
-        List<TicketDTO> tickets = ticketService.getTicketsAssignedToAgent(user.getId());
+    public ResponseEntity<List<TicketDTO>> getAssignedTickets(@AuthenticationPrincipal UserPrincipal user,
+                                                              @PathVariable Long teamId) {
+        List<TicketDTO> tickets = ticketService.getTicketsAssignedToAgent(teamId, user.getId());
         return ResponseEntity.ok(tickets);
     }
 
     @GetMapping("/created")
-    public ResponseEntity<List<TicketDTO>> getUserTickets(@AuthenticationPrincipal UserPrincipal user) {
-        List<TicketDTO> tickets = ticketService.getTicketsCreatedByUser(user.getId());
+    public ResponseEntity<List<TicketDTO>> getUserTickets(@AuthenticationPrincipal UserPrincipal user,
+                                                          @PathVariable Long teamId) {
+        List<TicketDTO> tickets = ticketService.getTicketsCreatedByUser(user.getId(), teamId);
         return ResponseEntity.ok(tickets);
     }
 
     @PostMapping("/{ticketId}/addComment")
     public ResponseEntity<?> addComment(@PathVariable Long ticketId,
-                                        @RequestBody String comment,
+                                        @RequestBody CommentRequestDTO comment,
+                                        @PathVariable Long teamId,
                                         @AuthenticationPrincipal UserPrincipal user
     ){
-        ticketService.addComment(comment, ticketId, user.getUser());
+        ticketService.addComment(comment.getMessage(), ticketId, user.getUser());
         return ResponseEntity.ok("comment added");
     }
 
-    @PatchMapping("/{id}/status")
-    @PreAuthorize("hasAnyRole('ADMIN', 'AGENT')")
+    @PatchMapping("/{ticketId}/statusUpdate")
+    @PreAuthorize("@teamSecurity.isAdmin(#teamId, authentication.principal.user.id) or " +
+            "@teamSecurity.isAgent(#teamId, authentication.principal.user.id)")
     public ResponseEntity<?> updateTicketStatus(
-            @PathVariable Long id,
+            @PathVariable Long ticketId,
+            @PathVariable Long teamId,
             @RequestParam String status,
             @AuthenticationPrincipal UserPrincipal user
     ) {
 
-        Ticket ticket = ticketService.getTicketIfAccessible(id, user.getId(), user.getRole())
+        Ticket ticket = ticketService.getTicketIfAccessible(ticketId, user.getId(), teamMemberService.getUserRole(teamId, user.getId()).name())
                 .orElseThrow(() -> new NoSuchElementException("Ticket not found"));
 
         if (status != null) {
@@ -87,20 +97,28 @@ public class TicketController {
     }
 
     @GetMapping("/all")
-    @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity<List<TicketDTO>> getAllTickets() {
-        List<TicketDTO> tickets = ticketService.getAllTickets();
+    @PreAuthorize("@teamSecurity.isAdmin(#teamId, authentication.principal.user.id)")
+    public ResponseEntity<List<TicketDTO>> getAllTickets(@PathVariable Long teamId) {
+        List<TicketDTO> tickets = ticketService.getAllTickets(teamId);
         return ResponseEntity.ok(tickets);
     }
 
+    @GetMapping("/unassigned")
+    @PreAuthorize("@teamSecurity.isAgent(#teamId, authentication.principal.user.id)")
+    public ResponseEntity<?> getAllUnassignedTickets(@PathVariable Long teamId){
+        return ResponseEntity.ok(ticketService.getUnassignedTickets(teamId));
+    }
 
-    @PatchMapping("/{ticketId}/assignee")
-    @PreAuthorize("hasRole('ADMIN')")
+
+    @PatchMapping("/{ticketId}/assignee/{assigneeId}")
+    @PreAuthorize("@teamSecurity.isAdmin(#teamId, authentication.principal.user.id) or " +
+            "@teamSecurity.isAgent(#teamId, authentication.principal.user.id)")
     public ResponseEntity<?> updateTicketAssignee(
             @PathVariable Long ticketId,
-            @RequestParam Long assigneeId
+            @PathVariable Long assigneeId,
+            @PathVariable Long teamId
     ) {
-        return ResponseEntity.ok(ticketService.setAssignee(assigneeId, ticketId));
+        return ResponseEntity.ok(ticketService.setAssignee(teamId, assigneeId, ticketId));
     }
 
 
@@ -108,7 +126,8 @@ public class TicketController {
     public ResponseEntity<?> rateTicket(
             @PathVariable Long ticketId,
             @RequestBody RatingDTO ratingRequest,
-            @AuthenticationPrincipal UserPrincipal user
+            @AuthenticationPrincipal UserPrincipal user,
+            @PathVariable Long teamId
     ) {
         TicketDTO ticket = ticketService.addOrUpdateRating(ticketId, user.getUser(),
                 ratingRequest.getStars(), ratingRequest.getFeedback());
